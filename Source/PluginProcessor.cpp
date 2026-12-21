@@ -230,7 +230,7 @@ void AleAdlibEngineAudioProcessor::processBlock (juce::AudioBuffer<float>& buffe
             const float sL = lBufL[idx0] * (1.0f - frac) + lBufL[idx1] * frac;
             const float sR = lBufR[idx0] * (1.0f - frac) + lBufR[idx1] * frac;
 
-            const float env = std::min (1.0f, static_cast<float> (adlibSamplesLeft) / (currentSampleRate * 0.06f));
+            const float env = juce::jmin (1.0f, static_cast<float> (adlibSamplesLeft) / static_cast<float> (currentSampleRate * 0.06));
             const float panL = adlibPan < 0.0f ? 1.0f : (1.0f - adlibPan * 0.6f);
             const float panR = adlibPan > 0.0f ? 1.0f : (1.0f + adlibPan * 0.6f);
 
