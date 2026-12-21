@@ -47,14 +47,12 @@ public:
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
-    // Control de grabacion / renderizado por modo (ADL / BRV / STT)
     void toggleRecording();
     bool isRecording() const noexcept { return recordingActive.load(); }
     bool hasRenderedTake() const noexcept { return lastExportFile.existsAsFile(); }
     juce::File getLastExportFile() const { return lastExportFile; }
     juce::String getStatusText() const;
 
-    // Lectura segura para el osciloscopio HUD
     void copyScopeSamples (std::array<float, 96>& dest, float& rmsOut, bool& activeOut) const;
 
     juce::AudioProcessorValueTreeState apvts;
@@ -66,26 +64,23 @@ private:
 
     double currentSampleRate = 44100.0;
 
-    // Grabacion completa de la acapella para analizar y renderizar
     std::atomic<bool> recordingActive { false };
     int recordedMode = modeAdlib;
     int recordedSamples = 0;
     juce::AudioBuffer<float> recordBuffer;
 
-    // Estado en vivo de escucha / ducking
     float envFast = 0.0f;
     float duckGain = 1.0f;
     float hpL = 0.0f, hpR = 0.0f;
     float lpL = 0.0f, lpR = 0.0f;
 
-    // Ring buffer de monitor para UI
-    mutable juce::CriticalSection scopeLock;
+    mutable juce::SpinLock scopeLock;
     std::array<float, 96> scopeRing {};
     int scopeWritePos = 0;
     std::atomic<float> liveRms { 0.0f };
 
     juce::File lastExportFile;
-    mutable juce::CriticalSection statusLock;
+    mutable juce::SpinLock statusLock;
     juce::String statusMessage { "READY // ARM REC BEFORE ACAPELLA" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AleAdlibEngineAudioProcessor)
