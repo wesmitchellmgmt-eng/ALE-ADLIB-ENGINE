@@ -118,7 +118,7 @@ AleAdlibEngineAudioProcessorEditor::AleAdlibEngineAudioProcessorEditor (AleAdlib
     configureKnob (sttRep,   "REPEATS",   "STT_REP");
 
     updateModeVisibility();
-    startTimerHz (30);
+    startTimerHz (20);
 }
 
 AleAdlibEngineAudioProcessorEditor::~AleAdlibEngineAudioProcessorEditor()
