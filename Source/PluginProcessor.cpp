@@ -2,9 +2,7 @@
 #include "PluginEditor.h"
 #include <algorithm>
 #include <cmath>
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
+
 AleAdlibEngineAudioProcessor::AleAdlibEngineAudioProcessor()
     : AudioProcessor (BusesProperties()
 #if ! JucePlugin_IsMidiEffect
@@ -16,6 +14,8 @@ AleAdlibEngineAudioProcessor::AleAdlibEngineAudioProcessor()
                       ),
       apvts (*this, nullptr, "Parameters", createParameterLayout())
 {
+    recordBuffer.setSize (2, 44100 * 180); // hasta ~3 min a 44.1k
+    recordBuffer.clear();
 }
 
 AleAdlibEngineAudioProcessor::~AleAdlibEngineAudioProcessor() = default;
@@ -24,26 +24,34 @@ juce::AudioProcessorValueTreeState::ParameterLayout AleAdlibEngineAudioProcessor
 {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
 
-    params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        "ADLIB_AMT", "Ad-Lib", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.65f));
-    params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        "ADLIB_PITCH", "Pitch Semi", juce::NormalisableRange<float> (-12.0f, 12.0f, 1.0f), 7.0f));
-    params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        "SENS_DB", "Listen Gate", juce::NormalisableRange<float> (-55.0f, -12.0f, 0.5f), -32.0f));
-    params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        "DUCK_AMT", "Ducking", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.75f));
+    // 0 = ADL, 1 = BRV, 2 = STT
+    params.push_back (std::make_unique<juce::AudioParameterInt> ("MODE", "Mode", 0, 2, 0));
 
+    // Modo 0: ADL (Ad-Libs)
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        "BACK_REV", "Back Rev", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.40f));
+        "ADL_MIX", "Mix", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.70f));
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        "REV_LEN_MS", "Rev Len", juce::NormalisableRange<float> (120.0f, 900.0f, 5.0f), 420.0f));
+        "ADL_PITCH", "Pitch", juce::NormalisableRange<float> (-12.0f, 12.0f, 1.0f), 7.0f));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        "ADL_GATE", "Gate", juce::NormalisableRange<float> (-55.0f, -12.0f, 0.5f), -30.0f));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        "ADL_DUCK", "Duck", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.80f));
 
+    // Modo 1: BRV (Back Reverb)
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        "STUTTER_AMT", "Stutter", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.45f));
+        "BRV_AMT", "Amount", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.75f));
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        "STUTTER_MS", "Slice ms", juce::NormalisableRange<float> (35.0f, 220.0f, 1.0f), 90.0f));
+        "BRV_LEN", "Length ms", juce::NormalisableRange<float> (150.0f, 1200.0f, 5.0f), 550.0f));
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
-        "STUTTER_REP", "Repeats", juce::NormalisableRange<float> (2.0f, 12.0f, 1.0f), 6.0f));
+        "BRV_TONE", "Tone", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.50f));
+
+    // Modo 2: STT (Stutter)
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        "STT_AMT", "Amount", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.75f));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        "STT_SLICE", "Slice ms", juce::NormalisableRange<float> (35.0f, 240.0f, 1.0f), 95.0f));
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        "STT_REP", "Repeats", juce::NormalisableRange<float> (2.0f, 12.0f, 1.0f), 6.0f));
 
     return { params.begin(), params.end() };
 }
@@ -64,37 +72,16 @@ void AleAdlibEngineAudioProcessor::prepareToPlay (double sampleRate, int)
 {
     currentSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
 
-    const int listenSamples = static_cast<int> (currentSampleRate * 2.0) + 1;
-    listenBuffer.setSize (2, listenSamples);
-    listenBuffer.clear();
-    listenWritePos = 0;
+    const int maxSamples = static_cast<int> (currentSampleRate * 180.0) + 1;
+    if (recordBuffer.getNumSamples() < maxSamples)
+        recordBuffer.setSize (2, maxSamples, false, true, false);
 
-    const int maxRevSamples = static_cast<int> (currentSampleRate * 1.2) + 1;
-    reverseBuffer.setSize (2, maxRevSamples);
-    reverseBuffer.clear();
-
-    const int maxStutterSamples = static_cast<int> (currentSampleRate * 0.35) + 1;
-    stutterBuffer.setSize (2, maxStutterSamples);
-    stutterBuffer.clear();
-
-    envFast = envSlow = 0.0f;
+    envFast = 0.0f;
     duckGain = 1.0f;
-    silenceCounter = 0;
-    adlibArmed = false;
-    adlibPlaying = false;
-    backRevActive = false;
-    stutterActive = false;
-    stutterCooldown = 0;
     hpL = hpR = lpL = lpR = 0.0f;
-    revTaps.fill (0.0f);
 }
 
-void AleAdlibEngineAudioProcessor::releaseResources()
-{
-    listenBuffer.setSize (0, 0);
-    reverseBuffer.setSize (0, 0);
-    stutterBuffer.setSize (0, 0);
-}
+void AleAdlibEngineAudioProcessor::releaseResources() {}
 
 bool AleAdlibEngineAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
@@ -109,6 +96,242 @@ bool AleAdlibEngineAudioProcessor::isBusesLayoutSupported (const BusesLayout& la
     return true;
 }
 
+void AleAdlibEngineAudioProcessor::toggleRecording()
+{
+    if (! recordingActive.load())
+    {
+        recordedMode = static_cast<int> (apvts.getRawParameterValue ("MODE")->load());
+        recordedSamples = 0;
+        recordBuffer.clear();
+        recordingActive.store (true);
+
+        const char* tag = recordedMode == modeAdlib ? "ADL" : (recordedMode == modeBackReverb ? "BRV" : "STT");
+        const juce::SpinLock::ScopedLockType lock (reinterpret_cast<juce::SpinLock&> (statusLock));
+        statusMessage = "REC [" + juce::String (tag) + "] // PLAY ACAPELLA, THEN PRESS REC";
+    }
+    else
+    {
+        recordingActive.store (false);
+        const int count = recordedSamples;
+        const int modeToRender = recordedMode;
+
+        if (count < static_cast<int> (currentSampleRate * 0.25))
+        {
+            const juce::SpinLock::ScopedLockType lock (reinterpret_cast<juce::SpinLock&> (statusLock));
+            statusMessage = "TOO SHORT // RECORD FULL ACAPELLA TAKE";
+            return;
+        }
+
+        juce::AudioBuffer<float> captured (2, count);
+        captured.copyFrom (0, 0, recordBuffer, 0, 0, count);
+        captured.copyFrom (1, 0, recordBuffer, 1, 0, count);
+
+        juce::AudioBuffer<float> rendered;
+        renderModeBuffer (modeToRender, captured, rendered);
+
+        const juce::File outFile = exportCapturedTake (modeToRender);
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        if (auto* wav = fm.findFormatForFileExtension ("wav"))
+        {
+            if (auto stream = outFile.createOutputStream())
+            {
+                if (auto writer = std::unique_ptr<juce::AudioFormatWriter> (
+                        wav->createWriterFor (stream.release(), currentSampleRate, 2, 24, {}, 0)))
+                {
+                    writer->writeFromAudioSampleBuffer (rendered, 0, rendered.getNumSamples());
+                    lastExportFile = outFile;
+
+                    const char* tag = modeToRender == modeAdlib ? "ADL" : (modeToRender == modeBackReverb ? "BRV" : "STT");
+                    const juce::SpinLock::ScopedLockType lock (reinterpret_cast<juce::SpinLock&> (statusLock));
+                    statusMessage = "EXPORTED [" + juce::String (tag) + "] -> " + outFile.getFileName();
+                    return;
+                }
+            }
+        }
+
+        const juce::SpinLock::ScopedLockType lock (reinterpret_cast<juce::SpinLock&> (statusLock));
+        statusMessage = "EXPORT FAILED // CHECK DOCUMENTS FOLDER";
+    }
+}
+
+juce::File AleAdlibEngineAudioProcessor::exportCapturedTake (int modeIndex)
+{
+    const char* tag = modeIndex == modeAdlib ? "ADL" : (modeIndex == modeBackReverb ? "BRV" : "STT");
+    auto dir = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                   .getChildFile ("ALE ADLIB ENGINE")
+                   .getChildFile ("Exports");
+    dir.createDirectory();
+
+    const auto stamp = juce::Time::getCurrentTime().formatted ("%Y%m%d_%H%M%S");
+    return dir.getChildFile ("ALE_" + juce::String (tag) + "_" + stamp + ".wav");
+}
+
+void AleAdlibEngineAudioProcessor::renderModeBuffer (int modeIndex,
+                                                     const juce::AudioBuffer<float>& source,
+                                                     juce::AudioBuffer<float>& outBuf) const
+{
+    const int total = source.getNumSamples();
+    outBuf.setSize (2, total);
+    outBuf.clear();
+
+    const float* srcL = source.getReadPointer (0);
+    const float* srcR = source.getNumChannels() > 1 ? source.getReadPointer (1) : srcL;
+    float* dstL = outBuf.getWritePointer (0);
+    float* dstR = outBuf.getWritePointer (1);
+
+    // Analisis de energia por ventanas (~40 ms) para seleccionar los mejores segmentos
+    const int winSize = juce::jmax (256, static_cast<int> (currentSampleRate * 0.04));
+    const int numWins = (total + winSize - 1) / winSize;
+    std::vector<float> winEnergy (static_cast<size_t> (numWins), 0.0f);
+    float maxEnergy = 1e-6f;
+
+    for (int w = 0; w < numWins; ++w)
+    {
+        const int start = w * winSize;
+        const int end = juce::jmin (total, start + winSize);
+        float sum = 0.0f;
+        for (int i = start; i < end; ++i)
+        {
+            const float m = 0.5f * (std::abs (srcL[i]) + std::abs (srcR[i]));
+            sum += m * m;
+        }
+        const float rms = std::sqrt (sum / static_cast<float> (juce::jmax (1, end - start)));
+        winEnergy[static_cast<size_t> (w)] = rms;
+        maxEnergy = juce::jmax (maxEnergy, rms);
+    }
+
+    if (modeIndex == modeAdlib)
+    {
+        const float mixAmt = apvts.getRawParameterValue ("ADL_MIX")->load();
+        const float pitchSemi = apvts.getRawParameterValue ("ADL_PITCH")->load();
+        const float gateLin = juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("ADL_GATE")->load());
+        const float duckAmt = apvts.getRawParameterValue ("ADL_DUCK")->load();
+        const double pitchRatio = std::pow (2.0, pitchSemi / 12.0);
+        const int segLen = juce::jmin (total, static_cast<int> (currentSampleRate * 0.42));
+
+        float lpStateL = 0.0f, lpStateR = 0.0f, hpStateL = 0.0f, hpStateR = 0.0f;
+        float panToggle = -0.65f;
+
+        for (int w = 1; w < numWins; ++w)
+        {
+            const float normE = winEnergy[static_cast<size_t> (w)] / maxEnergy;
+            const bool isPeak = winEnergy[static_cast<size_t> (w)] > gateLin && normE > 0.35f;
+            const bool isDrop = w + 1 < numWins && winEnergy[static_cast<size_t> (w + 1)] < winEnergy[static_cast<size_t> (w)] * 0.45f;
+
+            if (! (isPeak && isDrop))
+                continue;
+
+            // Colocar la respuesta justo despues de la frase (por debajo de la voz principal)
+            const int placeStart = juce::jmin (total - 1, (w + 1) * winSize);
+            const int srcStart = juce::jmax (0, w * winSize - segLen / 2);
+            const int copyLen = juce::jmin (segLen, total - placeStart);
+
+            panToggle = -panToggle;
+            const float panL = panToggle < 0.0f ? 1.0f : 0.42f;
+            const float panR = panToggle > 0.0f ? 1.0f : 0.42f;
+
+            for (int k = 0; k < copyLen; ++k)
+            {
+                const double rPos = static_cast<double> (srcStart) + static_cast<double> (k) * pitchRatio;
+                const int i0 = juce::jlimit (0, total - 1, static_cast<int> (rPos));
+                const int i1 = juce::jmin (total - 1, i0 + 1);
+                const float frac = static_cast<float> (rPos - std::floor (rPos));
+
+                const float sL = srcL[i0] * (1.0f - frac) + srcL[i1] * frac;
+                const float sR = srcR[i0] * (1.0f - frac) + srcR[i1] * frac;
+
+                const float fadeIn = juce::jmin (1.0f, static_cast<float> (k) / (currentSampleRate * 0.03f));
+                const float fadeOut = juce::jmin (1.0f, static_cast<float> (copyLen - k) / (currentSampleRate * 0.09f));
+                const float env = fadeIn * fadeOut;
+
+                hpStateL += 0.08f * (sL - hpStateL);
+                hpStateR += 0.08f * (sR - hpStateR);
+                lpStateL += 0.32f * ((sL - hpStateL) - lpStateL);
+                lpStateR += 0.32f * ((sR - hpStateR) - lpStateR);
+
+                const float duck = 1.0f - duckAmt * 0.35f;
+                dstL[placeStart + k] += lpStateL * env * panL * mixAmt * 1.4f * duck;
+                dstR[placeStart + k] += lpStateR * env * panR * mixAmt * 1.4f * duck;
+            }
+        }
+    }
+    else if (modeIndex == modeBackReverb)
+    {
+        const float amt = apvts.getRawParameterValue ("BRV_AMT")->load();
+        const float lenMs = apvts.getRawParameterValue ("BRV_LEN")->load();
+        const float tone = apvts.getRawParameterValue ("BRV_TONE")->load();
+        const int revLen = juce::jlimit (256, total, static_cast<int> ((lenMs * 0.001f) * currentSampleRate));
+
+        float lpLState = 0.0f, lpRState = 0.0f;
+        const float alpha = 0.08f + tone * 0.45f;
+
+        for (int w = 1; w < numWins; ++w)
+        {
+            const float normE = winEnergy[static_cast<size_t> (w)] / maxEnergy;
+            if (normE < 0.45f)
+                continue;
+
+            const int hitPos = w * winSize;
+            const int startPos = juce::jmax (0, hitPos - revLen);
+
+            for (int k = 0; k < hitPos - startPos; ++k)
+            {
+                const int srcIdx = juce::jlimit (0, total - 1, hitPos - 1 - k);
+                const float ramp = static_cast<float> (k) / static_cast<float> (juce::jmax (1, hitPos - startPos));
+                const float env = ramp * ramp;
+
+                lpLState += alpha * (srcL[srcIdx] - lpLState);
+                lpRState += alpha * (srcR[srcIdx] - lpRState);
+
+                dstL[startPos + k] += lpLState * env * amt * 1.3f;
+                dstR[startPos + k] += lpRState * env * amt * 1.3f;
+            }
+        }
+    }
+    else // modeStutter
+    {
+        const float amt = apvts.getRawParameterValue ("STT_AMT")->load();
+        const float sliceMs = apvts.getRawParameterValue ("STT_SLICE")->load();
+        const int repeats = static_cast<int> (apvts.getRawParameterValue ("STT_REP")->load());
+        const int sliceLen = juce::jlimit (128, static_cast<int> (currentSampleRate * 0.25),
+                                           static_cast<int> ((sliceMs * 0.001f) * currentSampleRate));
+
+        for (int w = 0; w < numWins; ++w)
+        {
+            const float normE = winEnergy[static_cast<size_t> (w)] / maxEnergy;
+            if (normE < 0.55f)
+                continue;
+
+            const int srcStart = w * winSize;
+            int cursor = srcStart;
+
+            for (int r = 0; r < repeats && cursor < total; ++r)
+            {
+                const float decay = 1.0f - (static_cast<float> (r) / static_cast<float> (juce::jmax (1, repeats)));
+                for (int k = 0; k < sliceLen && cursor < total; ++k, ++cursor)
+                {
+                    const int sIdx = juce::jmin (total - 1, srcStart + k);
+                    dstL[cursor] += srcL[sIdx] * decay * amt * 1.25f;
+                    dstR[cursor] += srcR[sIdx] * decay * amt * 1.25f;
+                }
+            }
+            w += 3; // evitar saturar todo el tema
+        }
+    }
+
+    // Normalizacion suave para evitar clipping
+    float peak = 0.001f;
+    for (int i = 0; i < total; ++i)
+        peak = juce::jmax (peak, juce::jmax (std::abs (dstL[i]), std::abs (dstR[i])));
+
+    if (peak > 0.92f)
+    {
+        const float g = 0.92f / peak;
+        outBuf.applyGain (g);
+    }
+}
+
 void AleAdlibEngineAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
@@ -118,184 +341,65 @@ void AleAdlibEngineAudioProcessor::processBlock (juce::AudioBuffer<float>& buffe
     if (numChannels == 0 || numSamples == 0)
         return;
 
-    const float adlibAmt    = apvts.getRawParameterValue ("ADLIB_AMT")->load();
-    const float pitchSemi   = apvts.getRawParameterValue ("ADLIB_PITCH")->load();
-    const float gateDb      = apvts.getRawParameterValue ("SENS_DB")->load();
-    const float duckAmt     = apvts.getRawParameterValue ("DUCK_AMT")->load();
-    const float backRevAmt  = apvts.getRawParameterValue ("BACK_REV")->load();
-    const float revLenMs    = apvts.getRawParameterValue ("REV_LEN_MS")->load();
-    const float stutterAmt  = apvts.getRawParameterValue ("STUTTER_AMT")->load();
-    const float sliceMs     = apvts.getRawParameterValue ("STUTTER_MS")->load();
-    const int   repeatsCfg  = static_cast<int> (apvts.getRawParameterValue ("STUTTER_REP")->load());
-
-    const float gateLin = juce::Decibels::decibelsToGain (gateDb);
-    const double pitchRatio = std::pow (2.0, pitchSemi / 12.0);
-
-    const int listenSize = listenBuffer.getNumSamples();
-    const int phraseWindow = std::min (listenSize - 1, static_cast<int> (currentSampleRate * 0.45));
-    const int revTargetLen = std::clamp (static_cast<int> ((revLenMs * 0.001f) * currentSampleRate),
-                                         200, reverseBuffer.getNumSamples() - 1);
-    const int sliceTargetLen = std::clamp (static_cast<int> ((sliceMs * 0.001f) * currentSampleRate),
-                                           120, stutterBuffer.getNumSamples() - 1);
+    const int mode = static_cast<int> (apvts.getRawParameterValue ("MODE")->load());
+    const float gateLin = juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("ADL_GATE")->load());
+    const float duckAmt = apvts.getRawParameterValue ("ADL_DUCK")->load();
 
     float* leftIn  = buffer.getWritePointer (0);
     float* rightIn = numChannels > 1 ? buffer.getWritePointer (1) : nullptr;
 
-    float* lBufL = listenBuffer.getWritePointer (0);
-    float* lBufR = listenBuffer.getNumChannels() > 1 ? listenBuffer.getWritePointer (1) : lBufL;
-
-    float* rBufL = reverseBuffer.getWritePointer (0);
-    float* rBufR = reverseBuffer.getNumChannels() > 1 ? reverseBuffer.getWritePointer (1) : rBufL;
-
-    float* sBufL = stutterBuffer.getWritePointer (0);
-    float* sBufR = stutterBuffer.getNumChannels() > 1 ? stutterBuffer.getWritePointer (1) : sBufL;
+    float sumSq = 0.0f;
+    const bool isRec = recordingActive.load();
 
     for (int i = 0; i < numSamples; ++i)
     {
         const float dryL = leftIn[i];
         const float dryR = rightIn != nullptr ? rightIn[i] : dryL;
-        const float level = std::max (std::abs (dryL), std::abs (dryR));
+        const float mag = 0.5f * (std::abs (dryL) + std::abs (dryR));
+        sumSq += mag * mag;
 
-        lBufL[listenWritePos] = dryL;
-        lBufR[listenWritePos] = dryR;
-
-        envFast = level > envFast ? (level * 0.35f + envFast * 0.65f) : (envFast * 0.996f);
-        envSlow = level > envSlow ? (level * 0.05f + envSlow * 0.95f) : (envSlow * 0.9995f);
-
-        const bool voiceActive = envFast >= gateLin;
-
-        if (voiceActive)
+        if (isRec && recordedSamples < recordBuffer.getNumSamples())
         {
-            adlibArmed = true;
-            silenceCounter = 0;
-        }
-        else
-        {
-            ++silenceCounter;
+            recordBuffer.setSample (0, recordedSamples, dryL);
+            recordBuffer.setSample (1, recordedSamples, dryR);
+            ++recordedSamples;
         }
 
-        const int releaseGap = static_cast<int> (currentSampleRate * 0.14);
-        if (adlibArmed && ! voiceActive && silenceCounter >= releaseGap)
-        {
-            adlibArmed = false;
-            adlibPlaying = true;
-            adlibSamplesLeft = phraseWindow;
-            adlibReadPos = static_cast<double> ((listenWritePos - phraseWindow + listenSize) % listenSize);
-            adlibPan = (adlibPan >= 0.0f) ? -0.65f : 0.65f;
-
-            if (backRevAmt > 0.01f)
-            {
-                backRevLength = revTargetLen;
-                backRevPos = 0;
-                backRevActive = true;
-                for (int k = 0; k < backRevLength; ++k)
-                {
-                    const int srcIdx = (listenWritePos - 1 - k + listenSize * 2) % listenSize;
-                    const float fade = static_cast<float> (k) / static_cast<float> (backRevLength);
-                    rBufL[k] = lBufL[srcIdx] * fade;
-                    rBufR[k] = lBufR[srcIdx] * fade;
-                }
-            }
-        }
-
-        if (stutterCooldown > 0)
-            --stutterCooldown;
-
-        if (! stutterActive && stutterCooldown == 0 && stutterAmt > 0.05f && level > gateLin * 2.2f)
-        {
-            stutterLen = sliceTargetLen;
-            stutterPos = 0;
-            stutterRepeatsLeft = repeatsCfg;
-            stutterActive = true;
-            stutterCooldown = static_cast<int> (currentSampleRate * 0.65);
-
-            for (int k = 0; k < stutterLen; ++k)
-            {
-                const int srcIdx = (listenWritePos - stutterLen + k + listenSize * 2) % listenSize;
-                sBufL[k] = lBufL[srcIdx];
-                sBufR[k] = lBufR[srcIdx];
-            }
-        }
-
-        const float targetDuck = voiceActive ? (1.0f - duckAmt * 0.72f) : 1.0f;
+        envFast = mag > envFast ? (mag * 0.35f + envFast * 0.65f) : (envFast * 0.995f);
+        const float targetDuck = envFast >= gateLin ? (1.0f - duckAmt * 0.25f) : 1.0f;
         duckGain += (targetDuck - duckGain) * 0.01f;
 
-        float adlibL = 0.0f, adlibR = 0.0f;
-        if (adlibPlaying && adlibSamplesLeft > 0)
-        {
-            const int idx0 = static_cast<int> (adlibReadPos) % listenSize;
-            const int idx1 = (idx0 + 1) % listenSize;
-            const float frac = static_cast<float> (adlibReadPos - std::floor (adlibReadPos));
-
-            const float sL = lBufL[idx0] * (1.0f - frac) + lBufL[idx1] * frac;
-            const float sR = lBufR[idx0] * (1.0f - frac) + lBufR[idx1] * frac;
-
-            const float env = juce::jmin (1.0f, static_cast<float> (adlibSamplesLeft) / static_cast<float> (currentSampleRate * 0.06));
-            const float panL = adlibPan < 0.0f ? 1.0f : (1.0f - adlibPan * 0.6f);
-            const float panR = adlibPan > 0.0f ? 1.0f : (1.0f + adlibPan * 0.6f);
-
-            adlibL = sL * env * panL;
-            adlibR = sR * env * panR;
-
-            adlibReadPos += pitchRatio;
-            --adlibSamplesLeft;
-            if (adlibSamplesLeft <= 0)
-                adlibPlaying = false;
-        }
-
-        hpL += 0.09f * (adlibL - hpL);
-        hpR += 0.09f * (adlibR - hpR);
-        const float bandL = adlibL - hpL;
-        const float bandR = adlibR - hpR;
-        lpL += 0.35f * (bandL - lpL);
-        lpR += 0.35f * (bandR - lpR);
-
-        float revL = 0.0f, revR = 0.0f;
-        if (backRevActive)
-        {
-            const float rawL = rBufL[backRevPos];
-            const float rawR = rBufR[backRevPos];
-            revTaps[5] = revTaps[4];
-            revTaps[4] = revTaps[3];
-            revTaps[3] = revTaps[2];
-            revTaps[2] = revTaps[1];
-            revTaps[1] = revTaps[0];
-            revTaps[0] = 0.5f * (rawL + rawR) + 0.35f * revTaps[5];
-
-            revL = (rawL * 0.65f + revTaps[2] * 0.35f) * backRevAmt;
-            revR = (rawR * 0.65f + revTaps[4] * 0.35f) * backRevAmt;
-
-            ++backRevPos;
-            if (backRevPos >= backRevLength)
-                backRevActive = false;
-        }
-
-        float stL = 0.0f, stR = 0.0f;
-        if (stutterActive)
-        {
-            const float decay = static_cast<float> (stutterRepeatsLeft) / std::max (1, repeatsCfg);
-            stL = sBufL[stutterPos] * decay * stutterAmt;
-            stR = sBufR[stutterPos] * decay * stutterAmt;
-
-            ++stutterPos;
-            if (stutterPos >= stutterLen)
-            {
-                stutterPos = 0;
-                --stutterRepeatsLeft;
-                if (stutterRepeatsLeft <= 0)
-                    stutterActive = false;
-            }
-        }
-
-        const float wetL = (lpL * adlibAmt * 1.35f + revL + stL) * duckGain;
-        const float wetR = (lpR * adlibAmt * 1.35f + revR + stR) * duckGain;
-
-        leftIn[i] = std::tanh (dryL + wetL);
+        // En modo ADL se aplica un ligero realce de escucha; en BRV/STT se deja limpia para grabar
+        const float scale = (mode == modeAdlib) ? duckGain : 1.0f;
+        leftIn[i] = dryL * scale;
         if (rightIn != nullptr)
-            rightIn[i] = std::tanh (dryR + wetR);
+            rightIn[i] = dryR * scale;
 
-        listenWritePos = (listenWritePos + 1) % listenSize;
+        {
+            const juce::SpinLock::ScopedLockType lock (reinterpret_cast<juce::SpinLock&> (scopeLock));
+            scopeRing[static_cast<size_t> (scopeWritePos)] = dryL;
+            scopeWritePos = (scopeWritePos + 1) % static_cast<int> (scopeRing.size());
+        }
     }
+
+    liveRms.store (std::sqrt (sumSq / static_cast<float> (numSamples)));
+}
+
+void AleAdlibEngineAudioProcessor::copyScopeSamples (std::array<float, 96>& dest, float& rmsOut, bool& activeOut) const
+{
+    {
+        const juce::SpinLock::ScopedLockType lock (reinterpret_cast<juce::SpinLock&> (scopeLock));
+        for (size_t i = 0; i < dest.size(); ++i)
+            dest[i] = scopeRing[(static_cast<size_t> (scopeWritePos) + i) % dest.size()];
+    }
+    rmsOut = liveRms.load();
+    activeOut = recordingActive.load();
+}
+
+juce::String AleAdlibEngineAudioProcessor::getStatusText() const
+{
+    const juce::SpinLock::ScopedLockType lock (reinterpret_cast<juce::SpinLock&> (statusLock));
+    return statusMessage;
 }
 
 bool AleAdlibEngineAudioProcessor::hasEditor() const { return true; }
