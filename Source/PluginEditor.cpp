@@ -5,21 +5,21 @@
 
 namespace
 {
-    juce::Font makeFont (float height, int styleFlags, float extraKerning)
+    juce::Font makeFont (float height, int styleFlags, float kerning = 0.08f)
     {
-        juce::Font font (juce::FontOptions (height, styleFlags));
-        font.setExtraKerningFactor (extraKerning);
-        return font;
+        juce::Font f (juce::FontOptions (height, styleFlags));
+        f.setExtraKerningFactor (kerning);
+        return f;
     }
 }
 
 void AleAdlibEngineAudioProcessorEditor::DigitalLookAndFeel::drawRotarySlider (
     juce::Graphics& g, int x, int y, int width, int height,
     float sliderPosProportional, float rotaryStartAngle,
-    float rotaryEndAngle, juce::Slider& slider)
+    float rotaryEndAngle, juce::Slider&)
 {
     auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) width, (float) height).reduced (6.0f);
-    const float radius = std::min (bounds.getWidth(), bounds.getHeight()) * 0.5f;
+    const float radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
     const auto center = bounds.getCentre();
     const float toAngle = rotaryStartAngle + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
 
@@ -58,45 +58,66 @@ void AleAdlibEngineAudioProcessorEditor::DigitalLookAndFeel::drawRotarySlider (
     g.drawEllipse (center.x - coreR, center.y - coreR, coreR * 2.0f, coreR * 2.0f, 1.4f);
 
     juce::Path pointer;
-    const float pointerLen = coreR * 0.92f;
+    const float pointerLen = coreR * 0.85f;
     pointer.addRectangle (-1.4f, -pointerLen, 2.8f, pointerLen * 0.78f);
     pointer.applyTransform (juce::AffineTransform::rotation (toAngle).translated (center.x, center.y));
-    g.setColour (slider.isMouseOverOrDragging() ? juce::Colours::white : juce::Colour (0xffe8e8e8));
+    g.setColour (juce::Colours::white);
     g.fillPath (pointer);
-}
-
-void AleAdlibEngineAudioProcessorEditor::DigitalLookAndFeel::drawLabel (juce::Graphics& g, juce::Label& label)
-{
-    g.fillAll (label.findColour (juce::Label::backgroundColourId));
-
-    if (! label.isBeingEdited())
-    {
-        auto area = label.getLocalBounds().toFloat();
-        g.setColour (label.findColour (juce::Label::textColourId));
-        g.setFont (label.getFont());
-        g.drawFittedText (label.getText(), area.toNearestInt(), label.getJustificationType(), 1);
-    }
 }
 
 AleAdlibEngineAudioProcessorEditor::AleAdlibEngineAudioProcessorEditor (AleAdlibEngineAudioProcessor& p)
     : AudioProcessorEditor (&p), audioProcessor (p)
 {
-    setSize (840, 390);
+    setSize (820, 390);
     setLookAndFeel (&digitalLnF);
 
-    configureKnob (adlibAmt,   "MIX",     "ADLIB_AMT");
-    configureKnob (adlibPitch, "PITCH",   "ADLIB_PITCH");
-    configureKnob (sensDb,     "GATE",    "SENS_DB");
-    configureKnob (duckAmt,    "DUCK",    "DUCK_AMT");
+    auto setupTab = [&] (juce::TextButton& btn, int mode)
+    {
+        btn.setClickingTogglesState (false);
+        btn.onClick = [this, mode] { setMode (mode); };
+        addAndMakeVisible (btn);
+    };
 
-    configureKnob (backRev,    "AMOUNT",  "BACK_REV");
-    configureKnob (revLenMs,   "LENGTH",  "REV_LEN_MS");
+    setupTab (tabAdl, AleAdlibEngineAudioProcessor::modeAdlib);
+    setupTab (tabBrv, AleAdlibEngineAudioProcessor::modeBackReverb);
+    setupTab (tabStt, AleAdlibEngineAudioProcessor::modeStutter);
 
-    configureKnob (stutterAmt, "AMOUNT",  "STUTTER_AMT");
-    configureKnob (stutterMs,  "SLICE",   "STUTTER_MS");
-    configureKnob (stutterRep, "REPEATS", "STUTTER_REP");
+    recButton.onClick = [this]
+    {
+        audioProcessor.toggleRecording();
+        repaint();
+    };
+    addAndMakeVisible (recButton);
 
-    scopeHistory.fill (0.0f);
+    sendButton.onClick = [this]
+    {
+        if (! audioProcessor.hasRenderedTake())
+            return;
+
+        const auto file = audioProcessor.getLastExportFile();
+        juce::SystemClipboard::copyTextToClipboard (file.getFullPathName());
+        file.revealToUser();
+
+        // Arrastre externo nativo para soltar directo en la Playlist de FL Studio
+        juce::DragAndDropContainer::performExternalDragDropOfFiles (
+            juce::StringArray { file.getFullPathName() }, false);
+    };
+    addAndMakeVisible (sendButton);
+
+    configureKnob (adlMix,   "MIX",       "ADL_MIX");
+    configureKnob (adlPitch, "PITCH",     "ADL_PITCH");
+    configureKnob (adlGate,  "GATE",      "ADL_GATE");
+    configureKnob (adlDuck,  "DUCK",      "ADL_DUCK");
+
+    configureKnob (brvAmt,   "AMOUNT",    "BRV_AMT");
+    configureKnob (brvLen,   "LENGTH MS", "BRV_LEN");
+    configureKnob (brvTone,  "TONE",      "BRV_TONE");
+
+    configureKnob (sttAmt,   "AMOUNT",    "STT_AMT");
+    configureKnob (sttSlice, "SLICE MS",  "STT_SLICE");
+    configureKnob (sttRep,   "REPEATS",   "STT_REP");
+
+    updateModeVisibility();
     startTimerHz (30);
 }
 
@@ -106,12 +127,63 @@ AleAdlibEngineAudioProcessorEditor::~AleAdlibEngineAudioProcessorEditor()
     setLookAndFeel (nullptr);
 }
 
+void AleAdlibEngineAudioProcessorEditor::setMode (int modeIndex)
+{
+    if (auto* param = dynamic_cast<juce::AudioParameterInt*> (audioProcessor.apvts.getParameter ("MODE")))
+        *param = juce::jlimit (0, 2, modeIndex);
+    else if (auto* raw = audioProcessor.apvts.getRawParameterValue ("MODE"))
+        raw->store (static_cast<float> (juce::jlimit (0, 2, modeIndex)));
+
+    updateModeVisibility();
+    repaint();
+}
+
+void AleAdlibEngineAudioProcessorEditor::updateModeVisibility()
+{
+    const int mode = static_cast<int> (audioProcessor.apvts.getRawParameterValue ("MODE")->load());
+
+    const bool showAdl = (mode == AleAdlibEngineAudioProcessor::modeAdlib);
+    const bool showBrv = (mode == AleAdlibEngineAudioProcessor::modeBackReverb);
+    const bool showStt = (mode == AleAdlibEngineAudioProcessor::modeStutter);
+
+    auto setSlotVisible = [] (KnobSlot& s, bool v)
+    {
+        s.slider.setVisible (v);
+        s.label.setVisible (v);
+    };
+
+    setSlotVisible (adlMix, showAdl);
+    setSlotVisible (adlPitch, showAdl);
+    setSlotVisible (adlGate, showAdl);
+    setSlotVisible (adlDuck, showAdl);
+
+    setSlotVisible (brvAmt, showBrv);
+    setSlotVisible (brvLen, showBrv);
+    setSlotVisible (brvTone, showBrv);
+
+    setSlotVisible (sttAmt, showStt);
+    setSlotVisible (sttSlice, showStt);
+    setSlotVisible (sttRep, showStt);
+
+    auto styleTab = [] (juce::TextButton& b, bool active)
+    {
+        b.setColour (juce::TextButton::buttonColourId, active ? juce::Colours::white : juce::Colour (0xff101010));
+        b.setColour (juce::TextButton::textColourOffId, active ? juce::Colours::black : juce::Colours::white);
+    };
+
+    styleTab (tabAdl, showAdl);
+    styleTab (tabBrv, showBrv);
+    styleTab (tabStt, showStt);
+
+    sendButton.setEnabled (audioProcessor.hasRenderedTake());
+}
+
 void AleAdlibEngineAudioProcessorEditor::configureKnob (KnobSlot& slot,
                                                       const juce::String& title,
                                                       const juce::String& paramId)
 {
     slot.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    slot.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 68, 20);
+    slot.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 72, 20);
     slot.slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white);
     slot.slider.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colour (0xff090909));
     slot.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colour (0xff6e6e6e));
@@ -121,7 +193,7 @@ void AleAdlibEngineAudioProcessorEditor::configureKnob (KnobSlot& slot,
     slot.label.setText (title, juce::dontSendNotification);
     slot.label.setJustificationType (juce::Justification::centred);
     slot.label.setColour (juce::Label::textColourId, juce::Colour (0xffd8d8d8));
-    slot.label.setFont (makeFont (11.0f, juce::Font::bold, 0.14f));
+    slot.label.setFont (makeFont (11.5f, juce::Font::bold, 0.14f));
     addAndMakeVisible (slot.label);
 
     slot.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
@@ -130,20 +202,16 @@ void AleAdlibEngineAudioProcessorEditor::configureKnob (KnobSlot& slot,
 
 void AleAdlibEngineAudioProcessorEditor::timerCallback()
 {
-    pulsePhase += 0.14f;
+    audioProcessor.copyScopeSamples (scopeSamples, liveRms, isRecordingUi);
 
-    const float mixVal  = audioProcessor.apvts.getRawParameterValue ("ADLIB_AMT")->load();
-    const float revVal  = audioProcessor.apvts.getRawParameterValue ("BACK_REV")->load();
-    const float stutVal = audioProcessor.apvts.getRawParameterValue ("STUTTER_AMT")->load();
-    const float energy  = std::clamp (mixVal * 0.45f + revVal * 0.35f + stutVal * 0.45f, 0.0f, 1.0f);
+    recButton.setButtonText (isRecordingUi ? "STOP REC" : "REC");
+    recButton.setColour (juce::TextButton::buttonColourId,
+                         isRecordingUi ? juce::Colours::white : juce::Colour (0xff161616));
+    recButton.setColour (juce::TextButton::textColourOffId,
+                         isRecordingUi ? juce::Colours::black : juce::Colours::white);
 
-    const float wave = std::sin (pulsePhase) * 0.55f
-                     + std::sin (pulsePhase * 2.7f + revVal * 3.0f) * 0.30f
-                     + std::cos (pulsePhase * 6.0f) * stutVal * 0.25f;
-
-    std::rotate (scopeHistory.begin(), scopeHistory.begin() + 1, scopeHistory.end());
-    scopeHistory.back() = std::clamp (wave * energy, -1.0f, 1.0f);
-
+    sendButton.setEnabled (audioProcessor.hasRenderedTake());
+    updateModeVisibility();
     repaint();
 }
 
@@ -153,135 +221,114 @@ void AleAdlibEngineAudioProcessorEditor::drawCornerBrackets (juce::Graphics& g,
                                                              float thickness) const
 {
     g.setColour (juce::Colours::white);
-
     g.fillRect (bounds.getX(), bounds.getY(), len, thickness);
     g.fillRect (bounds.getX(), bounds.getY(), thickness, len);
-
     g.fillRect (bounds.getRight() - len, bounds.getY(), len, thickness);
     g.fillRect (bounds.getRight() - thickness, bounds.getY(), thickness, len);
-
     g.fillRect (bounds.getX(), bounds.getBottom() - thickness, len, thickness);
     g.fillRect (bounds.getX(), bounds.getBottom() - len, thickness, len);
-
     g.fillRect (bounds.getRight() - len, bounds.getBottom() - thickness, len, thickness);
     g.fillRect (bounds.getRight() - thickness, bounds.getBottom() - len, thickness, len);
-}
-
-void AleAdlibEngineAudioProcessorEditor::drawGridBackground (juce::Graphics& g, juce::Rectangle<int> area) const
-{
-    g.setColour (juce::Colour (0xff161616));
-    const int step = 20;
-    for (int x = area.getX(); x < area.getRight(); x += step)
-        g.drawVerticalLine (x, (float) area.getY(), (float) area.getBottom());
-
-    for (int y = area.getY(); y < area.getBottom(); y += step)
-        g.drawHorizontalLine (y, (float) area.getX(), (float) area.getRight());
-}
-
-void AleAdlibEngineAudioProcessorEditor::drawScopeMonitor (juce::Graphics& g, juce::Rectangle<int> area) const
-{
-    g.setColour (juce::Colour (0xff050505));
-    g.fillRect (area);
-
-    g.setColour (juce::Colour (0xff2b2b2b));
-    g.drawHorizontalLine (area.getCentreY(), (float) area.getX() + 6, (float) area.getRight() - 6);
-
-    juce::Path trace;
-    const float w = (float) (area.getWidth() - 16);
-    const float h = (float) (area.getHeight() - 14) * 0.5f;
-    const float baseX = (float) area.getX() + 8.0f;
-    const float midY = (float) area.getCentreY();
-
-    for (size_t i = 0; i < scopeHistory.size(); ++i)
-    {
-        const float px = baseX + (w * (float) i) / (float) (scopeHistory.size() - 1);
-        const float py = midY - scopeHistory[i] * h;
-        if (i == 0)
-            trace.startNewSubPath (px, py);
-        else
-            trace.lineTo (px, py);
-    }
-
-    g.setColour (juce::Colours::white);
-    g.strokePath (trace, juce::PathStrokeType (1.6f));
 }
 
 void AleAdlibEngineAudioProcessorEditor::paint (juce::Graphics& g)
 {
     g.fillAll (juce::Colours::black);
-    drawGridBackground (g, getLocalBounds());
+
+    // Reticula sutil
+    g.setColour (juce::Colour (0xff151515));
+    for (int x = 0; x < getWidth(); x += 20)
+        g.drawVerticalLine (x, 0.0f, (float) getHeight());
+    for (int y = 0; y < getHeight(); y += 20)
+        g.drawHorizontalLine (y, 0.0f, (float) getWidth());
 
     auto outer = getLocalBounds().toFloat().reduced (10.0f);
-    g.setColour (juce::Colour (0xff4a4a4a));
+    g.setColour (juce::Colour (0xff484848));
     g.drawRect (outer, 1.2f);
     drawCornerBrackets (g, outer.expanded (2.0f), 14.0f, 2.5f);
 
-    auto header = juce::Rectangle<int> (22, 20, getWidth() - 44, 58);
+    // Cabecera con titulo y monitor real
+    auto header = juce::Rectangle<int> (22, 18, getWidth() - 44, 52);
     g.setColour (juce::Colour (0xff0c0c0c));
     g.fillRect (header);
-    g.setColour (juce::Colour (0xff6e6e6e));
+    g.setColour (juce::Colour (0xff666666));
     g.drawRect (header.toFloat(), 1.0f);
 
-    auto titleArea = header.removeFromLeft (430).reduced (16, 8);
+    auto leftHead = header.removeFromLeft (410).reduced (14, 6);
     g.setColour (juce::Colours::white);
-    g.setFont (makeFont (20.0f, juce::Font::bold, 0.18f));
-    g.drawText ("ALE ADLIB ENGINE", titleArea.removeFromTop (24), juce::Justification::left);
+    g.setFont (makeFont (19.0f, juce::Font::bold, 0.16f));
+    g.drawText ("ALE ADLIB ENGINE", leftHead.removeFromTop (22), juce::Justification::left);
+    g.setColour (juce::Colour (0xff9c9c9c));
+    g.setFont (makeFont (10.0f, juce::Font::plain, 0.12f));
+    g.drawText (audioProcessor.getStatusText(), leftHead, juce::Justification::left);
 
-    g.setColour (juce::Colour (0xff8e8e8e));
-    g.setFont (makeFont (10.5f, juce::Font::plain, 0.16f));
-    g.drawText ("VOCAL LISTEN // REVERSE TAIL // STUTTER MATRIX", titleArea, juce::Justification::left);
+    auto scope = header.reduced (8, 6);
+    g.setColour (juce::Colour (0xff040404));
+    g.fillRect (scope);
+    g.setColour (juce::Colour (0xff8a8a8a));
+    g.drawRect (scope.toFloat(), 1.0f);
 
-    auto scopeArea = header.reduced (8, 8);
-    g.setColour (juce::Colour (0xff9e9e9e));
-    g.drawRect (scopeArea.toFloat(), 1.0f);
-    drawScopeMonitor (g, scopeArea.reduced (2));
-
-    const int topY = 94;
-    const int boxH = getHeight() - topY - 24;
-
-    auto drawModule = [&] (int x, int w, const juce::String& code, const juce::String& title)
+    juce::Path trace;
+    const float midY = (float) scope.getCentreY();
+    const float amp = (float) (scope.getHeight() - 8) * 0.5f;
+    for (size_t i = 0; i < scopeSamples.size(); ++i)
     {
-        auto r = juce::Rectangle<float> ((float) x, (float) topY, (float) w, (float) boxH);
-        g.setColour (juce::Colour (0xff090909));
-        g.fillRect (r);
-        g.setColour (juce::Colour (0xff484848));
-        g.drawRect (r, 1.2f);
-        drawCornerBrackets (g, r, 9.0f, 2.0f);
+        const float px = (float) scope.getX() + 4.0f + ((float) (scope.getWidth() - 8) * (float) i) / (float) (scopeSamples.size() - 1);
+        const float py = midY - juce::jlimit (-1.0f, 1.0f, scopeSamples[i] * 2.5f) * amp;
+        if (i == 0) trace.startNewSubPath (px, py);
+        else trace.lineTo (px, py);
+    }
+    g.setColour (juce::Colours::white);
+    g.strokePath (trace, juce::PathStrokeType (1.5f));
 
-        auto bar = juce::Rectangle<int> (x, topY, w, 28);
-        g.setColour (juce::Colours::white);
-        g.fillRect (bar);
+    // Panel activo de la seccion seleccionada
+    const int mode = static_cast<int> (audioProcessor.apvts.getRawParameterValue ("MODE")->load());
+    const char* title = mode == 0 ? "01 // AD-LIBS (AUTO-ANALYZE + DUCK)"
+                      : (mode == 1 ? "02 // BACK REVERB (INVERSE TAIL)" : "03 // STUTTER (RHYTHMIC SLICES)");
 
-        g.setColour (juce::Colours::black);
-        g.setFont (makeFont (11.5f, juce::Font::bold, 0.14f));
-        g.drawText (code + "  " + title, bar.reduced (12, 0), juce::Justification::centredLeft);
-    };
+    auto panel = juce::Rectangle<float> (22.0f, 124.0f, (float) getWidth() - 44.0f, (float) getHeight() - 146.0f);
+    g.setColour (juce::Colour (0xff0a0a0a));
+    g.fillRect (panel);
+    g.setColour (juce::Colour (0xff4e4e4e));
+    g.drawRect (panel, 1.2f);
+    drawCornerBrackets (g, panel, 10.0f, 2.0f);
 
-    drawModule (22,  364, "01", "AD-LIB");
-    drawModule (398, 196, "02", "BACK REVERB");
-    drawModule (606, 212, "03", "STUTTER");
+    auto bar = panel.removeFromTop (28.0f).toNearestInt();
+    g.setColour (juce::Colours::white);
+    g.fillRect (bar);
+    g.setColour (juce::Colours::black);
+    g.setFont (makeFont (12.0f, juce::Font::bold, 0.14f));
+    g.drawText (title, bar.reduced (12, 0), juce::Justification::centredLeft);
 }
 
 void AleAdlibEngineAudioProcessorEditor::resized()
 {
-    const int topY = 128;
-    const int boxH = getHeight() - topY - 32;
+    // Fila superior: 3 casillas (ADL | BRV | STT) + REC + SEND FL
+    const int topY = 80;
+    const int h = 34;
+    tabAdl.setBounds (22,  topY, 96, h);
+    tabBrv.setBounds (126, topY, 96, h);
+    tabStt.setBounds (230, topY, 96, h);
 
-    auto layoutGroup = [&] (int x, int w, std::initializer_list<KnobSlot*> knobs)
+    recButton.setBounds  (getWidth() - 252, topY, 112, h);
+    sendButton.setBounds (getWidth() - 132, topY, 110, h);
+
+    auto layoutRow = [&] (std::initializer_list<KnobSlot*> slots)
     {
-        const int n = static_cast<int> (knobs.size());
-        const int colW = w / n;
+        auto area = juce::Rectangle<int> (36, 166, getWidth() - 72, getHeight() - 196);
+        const int n = static_cast<int> (slots.size());
+        const int colW = area.getWidth() / juce::jmax (1, n);
         int idx = 0;
-        for (auto* k : knobs)
+        for (auto* s : slots)
         {
-            juce::Rectangle<int> col (x + idx * colW + 6, topY + 8, colW - 12, boxH - 12);
-            k->label.setBounds (col.removeFromTop (22));
-            k->slider.setBounds (col);
+            juce::Rectangle<int> col (area.getX() + idx * colW + 10, area.getY(), colW - 20, area.getHeight());
+            s->label.setBounds (col.removeFromTop (24));
+            s->slider.setBounds (col);
             ++idx;
         }
     };
 
-    layoutGroup (22,  364, { &adlibAmt, &adlibPitch, &sensDb, &duckAmt });
-    layoutGroup (398, 196, { &backRev, &revLenMs });
-    layoutGroup (606, 212, { &stutterAmt, &stutterMs, &stutterRep });
+    layoutRow ({ &adlMix, &adlPitch, &adlGate, &adlDuck });
+    layoutRow ({ &brvAmt, &brvLen, &brvTone });
+    layoutRow ({ &sttAmt, &sttSlice, &sttRep });
 }
