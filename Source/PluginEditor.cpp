@@ -3,6 +3,16 @@
 #include <algorithm>
 #include <cmath>
 
+namespace
+{
+    juce::Font makeFont (float height, int styleFlags, float extraKerning)
+    {
+        juce::Font font (juce::FontOptions (height, styleFlags));
+        font.setExtraKerningFactor (extraKerning);
+        return font;
+    }
+}
+
 void AleAdlibEngineAudioProcessorEditor::DigitalLookAndFeel::drawRotarySlider (
     juce::Graphics& g, int x, int y, int width, int height,
     float sliderPosProportional, float rotaryStartAngle,
@@ -111,7 +121,7 @@ void AleAdlibEngineAudioProcessorEditor::configureKnob (KnobSlot& slot,
     slot.label.setText (title, juce::dontSendNotification);
     slot.label.setJustificationType (juce::Justification::centred);
     slot.label.setColour (juce::Label::textColourId, juce::Colour (0xffd8d8d8));
-    slot.label.setFont (juce::FontOptions (11.0f, juce::Font::bold).withKerning (0.14f));
+    slot.label.setFont (makeFont (11.0f, juce::Font::bold, 0.14f));
     addAndMakeVisible (slot.label);
 
     slot.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
@@ -214,11 +224,11 @@ void AleAdlibEngineAudioProcessorEditor::paint (juce::Graphics& g)
 
     auto titleArea = header.removeFromLeft (430).reduced (16, 8);
     g.setColour (juce::Colours::white);
-    g.setFont (juce::FontOptions (20.0f, juce::Font::bold).withKerning (0.18f));
+    g.setFont (makeFont (20.0f, juce::Font::bold, 0.18f));
     g.drawText ("ALE ADLIB ENGINE", titleArea.removeFromTop (24), juce::Justification::left);
 
     g.setColour (juce::Colour (0xff8e8e8e));
-    g.setFont (juce::FontOptions (10.5f).withKerning (0.16f));
+    g.setFont (makeFont (10.5f, juce::Font::plain, 0.16f));
     g.drawText ("VOCAL LISTEN // REVERSE TAIL // STUTTER MATRIX", titleArea, juce::Justification::left);
 
     auto scopeArea = header.reduced (8, 8);
@@ -243,7 +253,7 @@ void AleAdlibEngineAudioProcessorEditor::paint (juce::Graphics& g)
         g.fillRect (bar);
 
         g.setColour (juce::Colours::black);
-        g.setFont (juce::FontOptions (11.5f, juce::Font::bold).withKerning (0.14f));
+        g.setFont (makeFont (11.5f, juce::Font::bold, 0.14f));
         g.drawText (code + "  " + title, bar.reduced (12, 0), juce::Justification::centredLeft);
     };
 
