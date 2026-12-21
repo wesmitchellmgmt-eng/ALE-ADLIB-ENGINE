@@ -2,7 +2,9 @@
 #include "PluginEditor.h"
 #include <algorithm>
 #include <cmath>
-
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 AleAdlibEngineAudioProcessor::AleAdlibEngineAudioProcessor()
     : AudioProcessor (BusesProperties()
 #if ! JucePlugin_IsMidiEffect
@@ -242,7 +244,7 @@ void AleAdlibEngineAudioProcessor::renderModeBuffer (int modeIndex,
                 const float sR = srcR[i0] * (1.0f - frac) + srcR[i1] * frac;
 
                 const float fadeIn = juce::jmin (1.0f, static_cast<float> (k) / (currentSampleRate * 0.03f));
-                const float fadeOut = juce::jmin (1.0f, static_cast<float> (copyLen - k) / (currentSampleRate * 0.09f));
+                const float fadeOut = juce::jmin (1.0f, static_cast<float> (copyLen - k) / static_cast<float> (currentSampleRate * 0.09));
                 const float env = fadeIn * fadeOut;
 
                 hpStateL += 0.08f * (sL - hpStateL);
