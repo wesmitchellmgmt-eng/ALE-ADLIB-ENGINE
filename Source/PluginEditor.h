@@ -20,8 +20,6 @@ private:
         void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                               float sliderPosProportional, float rotaryStartAngle,
                               float rotaryEndAngle, juce::Slider& slider) override;
-
-        void drawLabel (juce::Graphics& g, juce::Label& label) override;
     };
 
     struct KnobSlot
@@ -32,20 +30,33 @@ private:
     };
 
     void timerCallback() override;
+    void setMode (int modeIndex);
+    void updateModeVisibility();
     void configureKnob (KnobSlot& slot, const juce::String& title, const juce::String& paramId);
     void drawCornerBrackets (juce::Graphics& g, juce::Rectangle<float> bounds, float len, float thickness) const;
-    void drawGridBackground (juce::Graphics& g, juce::Rectangle<int> area) const;
-    void drawScopeMonitor (juce::Graphics& g, juce::Rectangle<int> area) const;
 
     AleAdlibEngineAudioProcessor& audioProcessor;
     DigitalLookAndFeel digitalLnF;
 
-    KnobSlot adlibAmt, adlibPitch, sensDb, duckAmt;
-    KnobSlot backRev, revLenMs;
-    KnobSlot stutterAmt, stutterMs, stutterRep;
+    // 3 casillas superiores para cambiar de seccion
+    juce::TextButton tabAdl { "ADL" };
+    juce::TextButton tabBrv { "BRV" };
+    juce::TextButton tabStt { "STT" };
 
-    std::array<float, 96> scopeHistory {};
-    float pulsePhase = 0.0f;
+    // Botones de flujo de grabacion y envio a FL Studio
+    juce::TextButton recButton  { "REC" };
+    juce::TextButton sendButton { "SEND FL" };
+
+    // Controles ADL
+    KnobSlot adlMix, adlPitch, adlGate, adlDuck;
+    // Controles BRV
+    KnobSlot brvAmt, brvLen, brvTone;
+    // Controles STT
+    KnobSlot sttAmt, sttSlice, sttRep;
+
+    std::array<float, 96> scopeSamples {};
+    float liveRms = 0.0f;
+    bool isRecordingUi = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AleAdlibEngineAudioProcessorEditor)
 };
