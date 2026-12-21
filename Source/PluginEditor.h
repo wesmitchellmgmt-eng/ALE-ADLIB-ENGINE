@@ -15,5 +15,16 @@ public:
 private:
     AleAdlibEngineAudioProcessor& audioProcessor;
 
+    struct KnobSlot
+    {
+        juce::Slider slider;
+        juce::Label label;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
+    };
+
+    KnobSlot mixKnob, delayKnob, feedbackKnob, gateKnob, colorKnob;
+
+    void configureKnob (KnobSlot& slot, const juce::String& text, const juce::String& paramId);
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AleAdlibEngineAudioProcessorEditor)
 };
