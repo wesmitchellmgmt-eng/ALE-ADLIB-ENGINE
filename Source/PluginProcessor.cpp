@@ -2,7 +2,9 @@
 #include "PluginEditor.h"
 #include <algorithm>
 #include <cmath>
-
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 AleAdlibEngineAudioProcessor::AleAdlibEngineAudioProcessor()
     : AudioProcessor (BusesProperties()
 #if ! JucePlugin_IsMidiEffect
