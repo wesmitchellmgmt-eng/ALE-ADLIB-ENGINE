@@ -1,9 +1,11 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <array>
 #include "PluginProcessor.h"
 
-class AleAdlibEngineAudioProcessorEditor : public juce::AudioProcessorEditor
+class AleAdlibEngineAudioProcessorEditor : public juce::AudioProcessorEditor,
+                                          private juce::Timer
 {
 public:
     explicit AleAdlibEngineAudioProcessorEditor (AleAdlibEngineAudioProcessor&);
@@ -13,7 +15,14 @@ public:
     void resized() override;
 
 private:
-    AleAdlibEngineAudioProcessor& audioProcessor;
+    struct DigitalLookAndFeel : public juce::LookAndFeel_V4
+    {
+        void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
+                              float sliderPosProportional, float rotaryStartAngle,
+                              float rotaryEndAngle, juce::Slider& slider) override;
+
+        void drawLabel (juce::Graphics& g, juce::Label& label) override;
+    };
 
     struct KnobSlot
     {
@@ -22,9 +31,21 @@ private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
     };
 
-    KnobSlot mixKnob, delayKnob, feedbackKnob, gateKnob, colorKnob;
+    void timerCallback() override;
+    void configureKnob (KnobSlot& slot, const juce::String& title, const juce::String& paramId);
+    void drawCornerBrackets (juce::Graphics& g, juce::Rectangle<float> bounds, float len, float thickness) const;
+    void drawGridBackground (juce::Graphics& g, juce::Rectangle<int> area) const;
+    void drawScopeMonitor (juce::Graphics& g, juce::Rectangle<int> area) const;
 
-    void configureKnob (KnobSlot& slot, const juce::String& text, const juce::String& paramId);
+    AleAdlibEngineAudioProcessor& audioProcessor;
+    DigitalLookAndFeel digitalLnF;
+
+    KnobSlot adlibAmt, adlibPitch, sensDb, duckAmt;
+    KnobSlot backRev, revLenMs;
+    KnobSlot stutterAmt, stutterMs, stutterRep;
+
+    std::array<float, 96> scopeHistory {};
+    float pulsePhase = 0.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AleAdlibEngineAudioProcessorEditor)
 };
