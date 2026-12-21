@@ -1,10 +1,12 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include <algorithm>
 #include <cmath>
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
+
 AleAdlibEngineAudioProcessor::AleAdlibEngineAudioProcessor()
     : AudioProcessor (BusesProperties()
 #if ! JucePlugin_IsMidiEffect
@@ -16,8 +18,6 @@ AleAdlibEngineAudioProcessor::AleAdlibEngineAudioProcessor()
                       ),
       apvts (*this, nullptr, "Parameters", createParameterLayout())
 {
-    recordBuffer.setSize (2, 44100 * 180); // hasta ~3 min a 44.1k
-    recordBuffer.clear();
 }
 
 AleAdlibEngineAudioProcessor::~AleAdlibEngineAudioProcessor() = default;
@@ -26,10 +26,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout AleAdlibEngineAudioProcessor
 {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
 
-    // 0 = ADL, 1 = BRV, 2 = STT
     params.push_back (std::make_unique<juce::AudioParameterInt> ("MODE", "Mode", 0, 2, 0));
 
-    // Modo 0: ADL (Ad-Libs)
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         "ADL_MIX", "Mix", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.70f));
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
@@ -39,7 +37,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout AleAdlibEngineAudioProcessor
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         "ADL_DUCK", "Duck", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.80f));
 
-    // Modo 1: BRV (Back Reverb)
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         "BRV_AMT", "Amount", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.75f));
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
@@ -47,7 +44,6 @@ juce::AudioProcessorValueTreeState::ParameterLayout AleAdlibEngineAudioProcessor
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         "BRV_TONE", "Tone", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.50f));
 
-    // Modo 2: STT (Stutter)
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         "STT_AMT", "Amount", juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.75f));
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
@@ -74,9 +70,11 @@ void AleAdlibEngineAudioProcessor::prepareToPlay (double sampleRate, int)
 {
     currentSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
 
-    const int maxSamples = static_cast<int> (currentSampleRate * 180.0) + 1;
+    const int maxSamples = static_cast<int> (currentSampleRate * 60.0) + 1;
     if (recordBuffer.getNumSamples() < maxSamples)
         recordBuffer.setSize (2, maxSamples, false, true, false);
+    recordBuffer.clear();
+    recordedSamples = 0;
 
     envFast = 0.0f;
     duckGain = 1.0f;
@@ -108,7 +106,7 @@ void AleAdlibEngineAudioProcessor::toggleRecording()
         recordingActive.store (true);
 
         const char* tag = recordedMode == modeAdlib ? "ADL" : (recordedMode == modeBackReverb ? "BRV" : "STT");
-        const juce::SpinLock::ScopedLockType lock (reinterpret_cast<juce::SpinLock&> (statusLock));
+        const juce::SpinLock::ScopedLockType lock (statusLock);
         statusMessage = "REC [" + juce::String (tag) + "] // PLAY ACAPELLA, THEN PRESS REC";
     }
     else
@@ -119,7 +117,7 @@ void AleAdlibEngineAudioProcessor::toggleRecording()
 
         if (count < static_cast<int> (currentSampleRate * 0.25))
         {
-            const juce::SpinLock::ScopedLockType lock (reinterpret_cast<juce::SpinLock&> (statusLock));
+            const juce::SpinLock::ScopedLockType lock (statusLock);
             statusMessage = "TOO SHORT // RECORD FULL ACAPELLA TAKE";
             return;
         }
@@ -145,14 +143,14 @@ void AleAdlibEngineAudioProcessor::toggleRecording()
                     lastExportFile = outFile;
 
                     const char* tag = modeToRender == modeAdlib ? "ADL" : (modeToRender == modeBackReverb ? "BRV" : "STT");
-                    const juce::SpinLock::ScopedLockType lock (reinterpret_cast<juce::SpinLock&> (statusLock));
+                    const juce::SpinLock::ScopedLockType lock (statusLock);
                     statusMessage = "EXPORTED [" + juce::String (tag) + "] -> " + outFile.getFileName();
                     return;
                 }
             }
         }
 
-        const juce::SpinLock::ScopedLockType lock (reinterpret_cast<juce::SpinLock&> (statusLock));
+        const juce::SpinLock::ScopedLockType lock (statusLock);
         statusMessage = "EXPORT FAILED // CHECK DOCUMENTS FOLDER";
     }
 }
@@ -182,7 +180,6 @@ void AleAdlibEngineAudioProcessor::renderModeBuffer (int modeIndex,
     float* dstL = outBuf.getWritePointer (0);
     float* dstR = outBuf.getWritePointer (1);
 
-    // Analisis de energia por ventanas (~40 ms) para seleccionar los mejores segmentos
     const int winSize = juce::jmax (256, static_cast<int> (currentSampleRate * 0.04));
     const int numWins = (total + winSize - 1) / winSize;
     std::vector<float> winEnergy (static_cast<size_t> (numWins), 0.0f);
@@ -224,7 +221,6 @@ void AleAdlibEngineAudioProcessor::renderModeBuffer (int modeIndex,
             if (! (isPeak && isDrop))
                 continue;
 
-            // Colocar la respuesta justo despues de la frase (por debajo de la voz principal)
             const int placeStart = juce::jmin (total - 1, (w + 1) * winSize);
             const int srcStart = juce::jmax (0, w * winSize - segLen / 2);
             const int copyLen = juce::jmin (segLen, total - placeStart);
@@ -243,8 +239,8 @@ void AleAdlibEngineAudioProcessor::renderModeBuffer (int modeIndex,
                 const float sL = srcL[i0] * (1.0f - frac) + srcL[i1] * frac;
                 const float sR = srcR[i0] * (1.0f - frac) + srcR[i1] * frac;
 
-const float fadeIn = juce::jmin (1.0f, static_cast<float> (k) / static_cast<float> (currentSampleRate * 0.03));
-const float fadeOut = juce::jmin (1.0f, static_cast<float> (copyLen - k) / static_cast<float> (currentSampleRate * 0.09));
+                const float fadeIn = juce::jmin (1.0f, static_cast<float> (k) / static_cast<float> (currentSampleRate * 0.03));
+                const float fadeOut = juce::jmin (1.0f, static_cast<float> (copyLen - k) / static_cast<float> (currentSampleRate * 0.09));
                 const float env = fadeIn * fadeOut;
 
                 hpStateL += 0.08f * (sL - hpStateL);
@@ -291,7 +287,7 @@ const float fadeOut = juce::jmin (1.0f, static_cast<float> (copyLen - k) / stati
             }
         }
     }
-    else // modeStutter
+    else
     {
         const float amt = apvts.getRawParameterValue ("STT_AMT")->load();
         const float sliceMs = apvts.getRawParameterValue ("STT_SLICE")->load();
@@ -318,11 +314,10 @@ const float fadeOut = juce::jmin (1.0f, static_cast<float> (copyLen - k) / stati
                     dstR[cursor] += srcR[sIdx] * decay * amt * 1.25f;
                 }
             }
-            w += 3; // evitar saturar todo el tema
+            w += 3;
         }
     }
 
-    // Normalizacion suave para evitar clipping
     float peak = 0.001f;
     for (int i = 0; i < total; ++i)
         peak = juce::jmax (peak, juce::jmax (std::abs (dstL[i]), std::abs (dstR[i])));
@@ -371,14 +366,13 @@ void AleAdlibEngineAudioProcessor::processBlock (juce::AudioBuffer<float>& buffe
         const float targetDuck = envFast >= gateLin ? (1.0f - duckAmt * 0.25f) : 1.0f;
         duckGain += (targetDuck - duckGain) * 0.01f;
 
-        // En modo ADL se aplica un ligero realce de escucha; en BRV/STT se deja limpia para grabar
         const float scale = (mode == modeAdlib) ? duckGain : 1.0f;
         leftIn[i] = dryL * scale;
         if (rightIn != nullptr)
             rightIn[i] = dryR * scale;
 
         {
-            const juce::SpinLock::ScopedLockType lock (reinterpret_cast<juce::SpinLock&> (scopeLock));
+            const juce::SpinLock::ScopedLockType lock (scopeLock);
             scopeRing[static_cast<size_t> (scopeWritePos)] = dryL;
             scopeWritePos = (scopeWritePos + 1) % static_cast<int> (scopeRing.size());
         }
@@ -390,7 +384,7 @@ void AleAdlibEngineAudioProcessor::processBlock (juce::AudioBuffer<float>& buffe
 void AleAdlibEngineAudioProcessor::copyScopeSamples (std::array<float, 96>& dest, float& rmsOut, bool& activeOut) const
 {
     {
-        const juce::SpinLock::ScopedLockType lock (reinterpret_cast<juce::SpinLock&> (scopeLock));
+        const juce::SpinLock::ScopedLockType lock (scopeLock);
         for (size_t i = 0; i < dest.size(); ++i)
             dest[i] = scopeRing[(static_cast<size_t> (scopeWritePos) + i) % dest.size()];
     }
@@ -400,7 +394,7 @@ void AleAdlibEngineAudioProcessor::copyScopeSamples (std::array<float, 96>& dest
 
 juce::String AleAdlibEngineAudioProcessor::getStatusText() const
 {
-    const juce::SpinLock::ScopedLockType lock (reinterpret_cast<juce::SpinLock&> (statusLock));
+    const juce::SpinLock::ScopedLockType lock (statusLock);
     return statusMessage;
 }
 
