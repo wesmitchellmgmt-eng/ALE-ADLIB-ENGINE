@@ -1,7 +1,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
-#include <vector>
+#include <array>
 
 class AleAdlibEngineAudioProcessor : public juce::AudioProcessor
 {
@@ -43,12 +43,36 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
     double currentSampleRate = 44100.0;
-    juce::AudioBuffer<float> delayBuffer;
-    int delayWritePos = 0;
 
-    float hpStateL = 0.0f, hpStateR = 0.0f;
-    float lpStateL = 0.0f, lpStateR = 0.0f;
-    float envFollower = 0.0f;
+    juce::AudioBuffer<float> listenBuffer;
+    int listenWritePos = 0;
+
+    float envFast = 0.0f;
+    float envSlow = 0.0f;
+    float duckGain = 1.0f;
+    int silenceCounter = 0;
+    bool adlibArmed = false;
+
+    bool adlibPlaying = false;
+    double adlibReadPos = 0.0;
+    int adlibSamplesLeft = 0;
+    float adlibPan = 0.0f;
+
+    juce::AudioBuffer<float> reverseBuffer;
+    bool backRevActive = false;
+    int backRevPos = 0;
+    int backRevLength = 0;
+    std::array<float, 6> revTaps { { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f } };
+
+    juce::AudioBuffer<float> stutterBuffer;
+    bool stutterActive = false;
+    int stutterLen = 0;
+    int stutterPos = 0;
+    int stutterRepeatsLeft = 0;
+    int stutterCooldown = 0;
+
+    float hpL = 0.0f, hpR = 0.0f;
+    float lpL = 0.0f, lpR = 0.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AleAdlibEngineAudioProcessor)
 };
